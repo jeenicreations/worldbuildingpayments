@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Eye, EyeOff, Lock, Mail, LogIn, ShieldCheck } from "lucide-react";
+import { Eye, EyeOff, Lock, Mail, LogIn } from "lucide-react";
 import { BrandMark } from "./BrandMark";
 
 export function LoginForm() {
@@ -38,17 +38,6 @@ export function LoginForm() {
       setError("Network error. Please try again.");
       setLoading(false);
     }
-  }
-
-  function fillDemo(role: "admin" | "employee") {
-    if (role === "admin") {
-      setEmail("a@gmail.com");
-      setPassword("9999");
-    } else {
-      setEmail("aarav@worldbuildingstaff.com");
-      setPassword("Staff@1234");
-    }
-    setError(null);
   }
 
   return (
@@ -157,31 +146,6 @@ export function LoginForm() {
           {loading ? "Signing in..." : "Login"}
         </button>
       </form>
-
-      <div className="mt-6 rounded-xl border border-[#FCE4EC] bg-[#FFF5F8] p-4">
-        <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[#E91E63]">
-          <ShieldCheck className="h-3.5 w-3.5" />
-          Quick Demo Access
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => fillDemo("admin")}
-            className="rounded-lg border border-[#FCE4EC] bg-white px-3 py-2 text-left text-xs transition hover:border-[#E91E63]"
-          >
-            <div className="font-semibold text-[#2D2D34]">Admin Account</div>
-            <div className="truncate text-[#5F6368]">a@gmail.com</div>
-          </button>
-          <button
-            type="button"
-            onClick={() => fillDemo("employee")}
-            className="rounded-lg border border-[#FCE4EC] bg-white px-3 py-2 text-left text-xs transition hover:border-[#E91E63]"
-          >
-            <div className="font-semibold text-[#2D2D34]">Employee Account</div>
-            <div className="truncate text-[#5F6368]">aarav@worldbuildingstaff.com</div>
-          </button>
-        </div>
-      </div>
     </div>
   );
 }

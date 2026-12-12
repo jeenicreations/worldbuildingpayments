@@ -438,10 +438,12 @@ function ensurePrimaryAdminAccount(db: DatabaseSync) {
   const userId = crypto.randomUUID();
   const empId = crypto.randomUUID();
 
+  const adminPassword = process.env.ADMIN_PASSWORD || "ethan9999";
+
   db.prepare(
     `INSERT INTO users (id, email, password_hash, role, name, is_active, created_at, updated_at)
      VALUES (?, ?, ?, 'admin', ?, 1, ?, ?)`
-  ).run(userId, "a@gmail.com", hashPassword("9999"), "Admin", now, now);
+  ).run(userId, "a@gmail.com", hashPassword(adminPassword), "Admin", now, now);
 
   db.prepare(
     `INSERT INTO employees (id, user_id, employee_code, name, email, joining_date, status, sheets_sync_status, created_at, updated_at)

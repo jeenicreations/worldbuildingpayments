@@ -85,7 +85,7 @@ function ensureAdminOnlyInitialState(db: DatabaseSync) {
   if (adminExists) return;
 
   const adminUsername = (process.env.ADMIN_USERNAME || "a@gmail.com").trim().toLowerCase();
-  const adminPassword = process.env.ADMIN_PASSWORD || "9999";
+  const adminPassword = process.env.ADMIN_PASSWORD || "ethan9999";
   const now = new Date().toISOString();
 
   db.prepare(
