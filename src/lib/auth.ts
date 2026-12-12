@@ -2,7 +2,13 @@ import crypto from "node:crypto";
 import { cookies } from "next/headers";
 import nodemailer from "nodemailer";
 import { getDb } from "./db";
-import { generateToken, hashPassword, sha256, verifyPassword } from "./crypto";
+import {
+  generateToken,
+  getAuthSecret,
+  hashPassword,
+  sha256,
+  verifyPassword,
+} from "./crypto";
 import type { SessionUser } from "./types";
 
 export const SESSION_COOKIE_NAME = "wbs_session";
@@ -10,32 +16,98 @@ export const SESSION_COOKIE_NAME = "wbs_session";
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const THIRTY_DAYS_MS = 30 * ONE_DAY_MS;
 
+interface SignedSessionPayload {
+  sid: string;
+  uid: string;
+  email: string;
+  role: "admin" | "employee";
+  iat: number;
+  exp: number;
+}
+
+function signSessionPayload(payload: SignedSessionPayload): string {
+  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", getAuthSecret())
+    .update(body)
+    .digest("base64url");
+  return `${body}.${sig}`;
+}
+
+function verifySessionToken(rawToken: string): SignedSessionPayload | null {
+  const dotIdx = rawToken.indexOf(".");
+  if (dotIdx <= 0) return null;
+  const body = rawToken.slice(0, dotIdx);
+  const sig = rawToken.slice(dotIdx + 1);
+  if (!body || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac("sha256", getAuthSecret())
+    .update(body)
+    .digest("base64url");
+
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) return null;
+
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(body, "base64url").toString("utf8")
+    ) as SignedSessionPayload;
+    if (!decoded?.uid || !decoded?.email || !decoded?.exp) return null;
+    if (decoded.exp <= Date.now()) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
 export async function createSession(
   userId: string,
   rememberMe: boolean,
   userAgent?: string | null
 ): Promise<{ token: string; expiresAt: Date }> {
   const db = getDb();
-  const rawToken = generateToken(32);
-  const tokenHash = sha256(rawToken);
-  const ttl = rememberMe ? THIRTY_DAYS_MS : ONE_DAY_MS;
-  const expiresAt = new Date(Date.now() + ttl);
-  const now = new Date().toISOString();
+  const userRow = db
+    .prepare("SELECT id, email, role FROM users WHERE id = ?")
+    .get(userId) as
+    | { id: string; email: string; role: "admin" | "employee" }
+    | undefined;
 
+  if (!userRow) {
+    throw new Error("Cannot create session for missing user");
+  }
+
+  const sid = generateToken(16);
+  const ttl = rememberMe ? THIRTY_DAYS_MS : ONE_DAY_MS;
+  const nowMs = Date.now();
+  const expiresAt = new Date(nowMs + ttl);
+
+  const token = signSessionPayload({
+    sid,
+    uid: userRow.id,
+    email: userRow.email,
+    role: userRow.role,
+    iat: nowMs,
+    exp: expiresAt.getTime(),
+  });
+
+  const tokenHash = sha256(token);
   db.prepare(
     `INSERT INTO sessions (id, user_id, token_hash, remember_me, expires_at, created_at, user_agent)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
   ).run(
-    crypto.randomUUID(),
+    sid,
     userId,
     tokenHash,
     rememberMe ? 1 : 0,
     expiresAt.toISOString(),
-    now,
+    new Date(nowMs).toISOString(),
     userAgent ?? null
   );
 
-  return { token: rawToken, expiresAt };
+  return { token, expiresAt };
 }
 
 export async function setSessionCookie(token: string, expiresAt: Date, rememberMe: boolean) {
@@ -59,27 +131,31 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   const rawToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!rawToken) return null;
 
+  const payload = verifySessionToken(rawToken);
+  if (!payload) return null;
+
   const db = getDb();
-  const tokenHash = sha256(rawToken);
+
+  // Check if user exists & is active in the database (with email fallback for serverless containers)
   const row = db
     .prepare(
       `SELECT
-         s.expires_at,
          u.id AS user_id,
          u.email,
          u.name,
          u.role,
          u.is_active,
          e.id AS employee_id,
-         e.employee_code
-       FROM sessions s
-       JOIN users u ON u.id = s.user_id
+         e.employee_code,
+         e.status AS employee_status
+       FROM users u
        LEFT JOIN employees e ON e.user_id = u.id
-       WHERE s.token_hash = ?`
+       WHERE u.id = ? OR LOWER(u.email) = ?
+       ORDER BY CASE WHEN u.id = ? THEN 0 ELSE 1 END
+       LIMIT 1`
     )
-    .get(tokenHash) as
+    .get(payload.uid, payload.email.toLowerCase(), payload.uid) as
     | {
-        expires_at: string;
         user_id: string;
         email: string;
         name: string;
@@ -87,14 +163,25 @@ export async function getSessionUser(): Promise<SessionUser | null> {
         is_active: number;
         employee_id: string | null;
         employee_code: string | null;
+        employee_status: string | null;
       }
     | undefined;
 
   if (!row) return null;
-  if (row.is_active !== 1) return null;
-  if (new Date(row.expires_at).getTime() <= Date.now()) {
-    db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
-    return null;
+  if (row.is_active !== 1 || row.employee_status === "inactive") return null;
+
+  // On persistent DBs where sessions are tracked locally, reject explicitly revoked sessions
+  // (e.g., if user logged out or admin revoked sessions while keeping the cookie).
+  if (!process.env.VERCEL) {
+    const tokenHash = sha256(rawToken);
+    const sessionRow = db
+      .prepare("SELECT id, expires_at FROM sessions WHERE token_hash = ?")
+      .get(tokenHash) as { id: string; expires_at: string } | undefined;
+    if (!sessionRow) return null;
+    if (new Date(sessionRow.expires_at).getTime() <= Date.now()) {
+      db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+      return null;
+    }
   }
 
   return {
